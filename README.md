@@ -1,0 +1,192 @@
+# Archicad Render Helper
+
+Turn a saved Archicad 3D view into a photo-real AI render, without losing your camera or your materials.
+
+| What Archicad gives you | What you get back from the AI |
+|---|---|
+| ![Archicad 3D view](docs/example_base.jpg) | ![AI render](docs/example_render.jpg) |
+
+The app is a small window that sits next to Archicad. It takes two pictures of your 3D view, works out
+which material is where, writes the instruction (the "prompt") for the AI, and keeps every job in its own
+folder so you can always see what you sent and what came back.
+
+It does **not** change your building. It only adds a few helper views and display settings, which you can
+delete any time.
+
+> **Version 0.5 — first public beta.** Tested on Windows 11 with Archicad 30 and the Graphisoft sample
+> project. Please report anything that breaks (see [Feedback](#feedback)).
+
+---
+
+## What you need
+
+| | |
+|---|---|
+| **Archicad** | Archicad 30, with your project open. Older versions are untested; automatic capture uses a command that may need Archicad 30. |
+| **Tapir add-on** | Free. Download from [github.com/ENZYME-APD/tapir-archicad-automation](https://github.com/ENZYME-APD/tapir-archicad-automation) and install it in Archicad. |
+| **Python 3.9+** | Already included with Tapir's script runner. If you run it yourself, get it from [python.org](https://www.python.org/downloads/). |
+| **Pillow** *(recommended)* | `pip install pillow`. Needed for picture previews of JPG/WebP results, the lossless copy of the best image, and Material mode. Everything else works without it. |
+| **Google Flow** | A Google account and [Flow](https://labs.google/fx/tools/flow) open in your browser. The free plan works. |
+
+Windows only for now. Mac support is planned.
+
+## Install
+
+1. Download `tapir_ai_render_studio.py` from this page (green **Code** button → **Download ZIP**, or the
+   [latest release](../../releases)).
+2. Put it in your Tapir scripts folder, or anywhere you like.
+3. Open Archicad with your project, then start the app:
+   - **From Archicad:** add the file to Tapir's script list and run it from the Tapir palette.
+   - **Or from a terminal:** `python tapir_ai_render_studio.py`
+
+The app finds Archicad by itself. If you have several Archicads open, choose one with
+`python tapir_ai_render_studio.py --port 19724`.
+
+## One-time setup (2 minutes, optional but recommended)
+
+Archicad draws the "opening lines" (the diagonal swing lines) of doors and windows in 3D. The AI reads
+them as cracks or cables. To hide them only for the AI pictures:
+
+1. **Document → Model View → Model View Options.**
+2. Select the combination you normally use and press **Duplicate**. Name the copy exactly
+   **`AI Render - No Opening Lines`**.
+3. In the copy, open **Detail level of door and window symbols (INT)** and switch off the opening
+   lines for **3D** and **Section/Elevation**. Do the same under **Curtain wall** and **Skylight** options.
+4. Press **OK**.
+
+The app finds this combination by its name and uses it on its helper views. Without it, everything still
+works; the lines just stay visible.
+
+---
+
+## How to use it
+
+The window has six steps down the left side. The blue button at the bottom right always does the next
+thing, and **Back** takes you one step back. A step turns green with a ✓ when it's done.
+
+### 1 · Connect
+
+The two dots at the top right show whether **Archicad** and **Flow** are ready.
+
+- Archicad turns green by itself. If it stays red, check that Archicad is open and Tapir is installed,
+  then click the Archicad dot to try again.
+- For Flow: click **Open Flow & sign in**, sign in with Google, then tick **I'm signed in to Flow**.
+  Tip: make a new Flow project just for renders.
+
+### 2 · View
+
+![View step](docs/setup.png)
+
+1. Pick the saved 3D view you want to render. Any perspective or axonometric view works; it is never changed.
+2. Choose how to colour-code it:
+   - **Element group** *(recommended, ~30 s)* — every element type gets its own colour family; the
+     three biggest kinds of each type in the picture get their own shade (for example sofa, TV and
+     carpet are three shades of the "furniture" colour).
+   - **No colour pass** — just the normal picture. Fastest, but the AI has to guess the materials.
+   - **Material** *(experimental)* — one colour per material. Most precise, but Archicad freezes for
+     10–20 minutes while it works. Not for Teamwork projects.
+3. Press **Prepare views**. The app adds two helper views next to yours, with the same camera:
+   `<your view> - AI-Base` and `<your view> - AI-ID`.
+
+### 3 · Capture
+
+![Capture step](docs/capture.png)
+
+1. In Archicad's Navigator, open **`<your view> - AI-Base`**.
+2. Press **Capture both**. The shaded picture is taken.
+3. Now open **`<your view> - AI-ID`** in the Navigator. The app notices this by itself and takes the
+   colour-coded picture. No second click needed.
+
+**Don't move the camera or resize the 3D window in between.** Both pictures must line up pixel for pixel.
+The capture size is the size of your 3D window, so make the window big for a sharp result.
+
+### 4 · Legend
+
+Each colour gets one line: the colour, what it is (from your model's materials), and how much of the
+picture it covers. **Read the lines and fix any wording**: "c4_flo_parquet" → "warm oak parquet floor"
+gives a much better render. Untick **use** to leave a line out of the prompt.
+
+Then press **Write prompt**.
+
+### 5 · Render
+
+![Render step](docs/prompt.png)
+
+- **Mood & light** — time of day, weather, atmosphere ("late afternoon sun, warm and calm").
+- **Photo look** — focus, exposure, grain. Don't describe the camera position here: that would fight the
+  camera lock.
+- **Add / Avoid** — anything extra, and anything that must not appear.
+- **Lock camera** *(keep on)* — tells the AI to keep your exact viewpoint.
+- **Model** and **Images** — which Flow model and how many images. "Draft on the cheap model first"
+  saves your premium credits.
+
+Press **Save & open Flow**. The app saves the job, copies the prompt to your clipboard and opens Flow.
+In Flow: upload **`base.png`** from the job folder, paste the prompt, and generate. Download the results
+at the largest size Flow offers.
+
+### 6 · Results
+
+Press **Add images from Flow…** and pick the images you downloaded (or save them straight into the
+job's `out` folder). Click the best one, then **Save best**. It is copied untouched (full resolution)
+into `final/`, plus a lossless PNG.
+
+---
+
+## Where your files go
+
+Every job gets its own folder in **Documents › AI Render Jobs**:
+
+```
+Interior_20261208-1654/
+├─ base.png         shaded picture (this is what you upload to Flow)
+├─ id.png           colour-coded picture
+├─ group_sheet.png  colour legend as an image
+├─ prompt.txt       the exact prompt you sent
+├─ package.json     everything about the job: view, settings, legend, model
+├─ out/             the images you got back from Flow
+└─ final/           your chosen best image
+```
+
+## What the app adds to your Archicad project
+
+All of it can be deleted safely. Running **Prepare** again reuses what's there and never duplicates it.
+
+| Item | Name |
+|---|---|
+| Graphic Override rules + combination | group `AI Clown`, combination `AI Clown Pass` |
+| 3D styles | `AI-Base` (sun shadows), `AI-ID` (flat colours, coloured sky and ground) |
+| Views | `<your view> - AI-Base`, `<your view> - AI-ID` (Material mode also `- AI-Mat`) |
+
+No element, material or surface of your building is changed in Element group mode. In Material mode,
+surfaces are recoloured for a few minutes and then restored exactly, with a backup on disk in case
+Archicad is closed in between.
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| Archicad dot stays red | Archicad must be open with a project, and Tapir installed. Click the dot to retry. |
+| "Capture both" waits forever | Open the `- AI-ID` view in the Navigator. The app waits up to 5 minutes. |
+| "base and ID sizes differ" | The 3D window was resized between the two pictures. Capture both again. |
+| The render changes the camera | Keep **Lock camera** on and remove camera words (wide angle, close-up…) from Photo look. The app warns you about these. |
+| The AI forgot an object (e.g. a lamp) | Make its legend line more specific, or add it under **Add**. |
+| Previews show only file names | Install Pillow: `pip install pillow`. |
+| White walls described as a colour | Edit the legend line. Light paints are hard to tell apart in the colour pass. |
+
+## Known limits
+
+- **Windows only** for now.
+- **Flow is manual**: Flow has no public API, so you upload and paste yourself. The app does everything else.
+- Tapir can't open a view, so you click the helper views in the Navigator yourself.
+- Colours apply to whole elements, not single faces.
+- Lines drawn by objects' own scripts (lamp cords, for example) keep their own pen colour.
+
+## Feedback
+
+Found a bug or have an idea? Open an [issue](../../issues) with: your Archicad version, which step you
+were on, and a screenshot of the app.
+
+## Credits
+
+Built on [Tapir](https://github.com/ENZYME-APD/tapir-archicad-automation) by ENZYME APD.
+Example images use the Graphisoft Archicad sample project.
