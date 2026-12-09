@@ -1,5 +1,5 @@
 """
-Archicad Render Helper (Tapir AI Render Studio) v0.8
+Archicad Render Helper (Tapir AI Render Studio) v0.8.1
 ====================================================
 Turns a saved Archicad 3D view into a ready-to-send AI render job: a shaded picture, a colour-coded
 picture, a legend of what each colour is, and a written prompt for Google Flow (or any image-edit model).
@@ -1515,7 +1515,7 @@ RAIL_W = 176
 class App(tk.Tk):
     def __init__(self, port: int) -> None:
         super().__init__()
-        self.title("Archicad Render Helper v0.8")
+        self.title("Archicad Render Helper v0.8.1")
         self.geometry("1260x820")
         self.minsize(1100, 720)
         self.configure(bg=C["bg"])
@@ -1692,20 +1692,18 @@ class App(tk.Tk):
         if reach is not None:
             self._flow_reach = reach
         reach = getattr(self, "_flow_reach", None)
-        signed = self.flow_ok.get()
+        signed = bool(load_settings().get("flow_auto"))
         if reach is False:
             col, txt = C["red"], "Can't reach Flow — check internet"
         elif signed:
-            col, txt = C["green"], "Ready — signed in" + (" · Flow reachable" if reach else "")
-        elif reach:
-            col, txt = C["orange"], "Flow reachable — sign in, then tick the box"
+            col, txt = C["green"], "Connected — renders run in the background"
         else:
-            col, txt = "#D1D1D6", "Not checked yet"
+            col, txt = C["orange"], "Not connected yet — press Connect Flow (or just Render in Flow)"
         self.flow_dot.delete("all")
         self.flow_dot.create_oval(0, 0, 10, 10, fill=col, outline="")
         self.flow_lbl.config(text=txt, fg=C["text"] if col == C["green"] else C["muted"])
         self.set_pill(self.flow_pill, True if signed else (False if reach is False else None),
-                      "signed in" if signed else ("offline" if reach is False else "not checked"))
+                      "connected" if signed else ("offline" if reach is False else "not connected"))
         if signed:
             self.mark("start")
 
@@ -1978,7 +1976,7 @@ class App(tk.Tk):
         r.pack(fill="x", pady=(14, 0))
         Pill(r, "Build", self.do_compile, kind="secondary", small=True).pack(side="left")
         for txt, fn in (("Save job", self.save_package), ("Copy", self.copy_prompt),
-                        ("Open Flow", lambda: webbrowser.open(FLOW_URL)), ("Folder", self.open_job)):
+                        ("Save & open Flow (by hand)", self.send_to_flow), ("Folder", self.open_job)):
             Pill(r, txt, fn, kind="secondary", small=True).pack(side="left", padx=(6, 0))
 
     def _set_count(self, n: int) -> None:
@@ -2152,9 +2150,7 @@ class App(tk.Tk):
             return "Write prompt", lambda: (self.do_compile(), self.show_step("prompt"))
         if key == "prompt":
             n = self.count_var.get()
-            if load_settings().get("flow_auto"):
-                return f"Render in Flow ({n} image{'s' if n > 1 else ''})", self.render_in_flow
-            return f"Save & open Flow ({n} image{'s' if n > 1 else ''})", self.send_to_flow
+            return f"Render in Flow ({n} image{'s' if n > 1 else ''})", self.render_in_flow
         return "Save best", self.save_best
 
     def go_back(self) -> None:
@@ -2165,7 +2161,10 @@ class App(tk.Tk):
 
     def connect_flow(self) -> None:
         """One time: opens the app's own Chrome on Flow, waits until the user is signed in."""
-        def work():
+        self.run_bg(self._connect_flow_work, "Connecting Google Flow")
+
+    def _connect_flow_work(self) -> None:
+        if True:
             self.log("Opening Flow in its own Chrome window: sign in to Google there (one time only)…")
             launch_flow_chrome(headless=False)
             t0, ok, d = time.time(), 0, None
@@ -2187,7 +2186,6 @@ class App(tk.Tk):
             save_settings({**load_settings(), "flow_auto": True, "flow_signed_in": True})
             self.log("Flow connected. Renders now run in the background; you can close that Chrome window.")
             self.after(0, self._flow_connected_ui)
-        self.run_bg(work, "Connecting Google Flow")
 
     def _flow_connected_ui(self) -> None:
         self.flow_ok.set(True)
@@ -2215,6 +2213,8 @@ class App(tk.Tk):
         project = load_settings().get("flow_project_url", "")
 
         def work():
+            if not load_settings().get("flow_auto"):
+                self._connect_flow_work()  # first time: sign in once in the Chrome window that opens
             if not cdp_version():
                 self.log("Starting Flow in the background…")
                 launch_flow_chrome(headless=True)
