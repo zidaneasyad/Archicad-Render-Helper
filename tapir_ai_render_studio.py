@@ -1,5 +1,5 @@
 """
-Archicad Render Helper (Tapir AI Render Studio) v0.8.1
+Archicad Render Helper (Tapir AI Render Studio) v0.8.2
 ====================================================
 Turns a saved Archicad 3D view into a ready-to-send AI render job: a shaded picture, a colour-coded
 picture, a legend of what each colour is, and a written prompt for Google Flow (or any image-edit model).
@@ -356,6 +356,7 @@ def camera_conflicts(text: str) -> List[str]:
 
 
 MODELS = [  # editable in the UI: type exactly what Flow's model menu shows
+    "Nano Banana 3 — newest, best quality",
     "Nano Banana 2.1 — best quality (limited on free plan)",
     "Nano Banana 2.0 — good quality",
     "Nano Banana — faster, cheaper (good for drafts)",
@@ -719,13 +720,19 @@ class FlowDriver:
             self.c.key("Escape", 27)
 
     def upload(self, files: List[Path]) -> None:
+        chip = "^Bahan cancel$|^Ingredient cancel$|^Bahan close$|^Ingredient close$"
+        for _ in range(10):
+            if not self.click(chip):
+                break
+            self.log("Removed an old picture from Flow's prompt box.")
+            time.sleep(0.4)
         self.c.send("Page.setInterceptFileChooserDialog", {"enabled": True})
         try:
             for f in files:
                 self.log(f"Uploading {f.name} to Flow…")
                 up = "Upload media|Unggah media"
                 if not self.visible(up):
-                    self.click("Tambahkan bahan|Add ingredient|Add media|Tambahkan media")
+                    self.click("Tambahkan bahan ke kotak perintah|Add ingredients? to (the )?prompt|^Tambahkan bahan|^Add ingredient")
                     self.wait(lambda: self.visible(up), 6, "the Upload media button")
                 self.c.events.clear()
                 self.click(up)
@@ -1515,7 +1522,7 @@ RAIL_W = 176
 class App(tk.Tk):
     def __init__(self, port: int) -> None:
         super().__init__()
-        self.title("Archicad Render Helper v0.8.1")
+        self.title("Archicad Render Helper v0.8.2")
         self.geometry("1260x820")
         self.minsize(1100, 720)
         self.configure(bg=C["bg"])
@@ -1992,7 +1999,7 @@ class App(tk.Tk):
 
     def _gen_hint(self) -> None:
         n, m = self.count_var.get(), self.model_var.get()
-        best = "2.1" in m
+        best = "2.1" in m or "Banana 3" in m
         if self.draft_var.get() and best:
             txt = (f"Plan: make {n} drafts on the cheap model, pick the best mood, then run only that prompt once on "
                    f"{m.split(' —')[0]}. Uses 1 premium generation instead of {n}.")
