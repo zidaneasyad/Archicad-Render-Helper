@@ -1,5 +1,5 @@
 """
-Archicad Render Helper (Tapir AI Render Studio) v0.7
+Archicad Render Helper (Tapir AI Render Studio) v0.7.1
 ====================================================
 Turns a saved Archicad 3D view into a ready-to-send AI render job: a shaded picture, a colour-coded
 picture, a legend of what each colour is, and a written prompt for Google Flow (or any image-edit model).
@@ -19,6 +19,8 @@ import datetime as dt
 import json
 import os
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
@@ -361,6 +363,36 @@ try:  # optional: Pillow shows JPG/WebP thumbnails and reads sizes; the app work
     from PIL import Image, ImageTk  # type: ignore
 except Exception:
     Image = ImageTk = None
+
+
+def install_pillow(log) -> None:
+    """pip install --user pillow with the Python running this script, then load it without a restart."""
+    global Image, ImageTk
+    py = Path(sys.executable)
+    if py.name.lower() == "pythonw.exe" and (py.parent / "python.exe").exists():
+        py = py.parent / "python.exe"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    def pip(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(py), "-m", *args], capture_output=True, text=True, creationflags=flags,
+                              timeout=600)
+    log("Installing Pillow (one-time download, about 3 MB)…")
+    r = pip("pip", "install", "--user", "--upgrade", "pillow")
+    if r.returncode and "No module named pip" in (r.stderr + r.stdout):
+        log("pip is missing: installing it first…")
+        pip("ensurepip", "--user")
+        r = pip("pip", "install", "--user", "--upgrade", "pillow")
+    if r.returncode:
+        tail = (r.stderr or r.stdout).strip().splitlines()[-3:]
+        raise RuntimeError("Pillow could not be installed:\n" + "\n".join(tail) +
+                           f"\n\nTry in a terminal:\n\"{py}\" -m pip install --user pillow")
+    import importlib
+    import site
+    site.addsitedir(site.getusersitepackages())
+    importlib.invalidate_caches()
+    from PIL import Image as _I, ImageTk as _T  # type: ignore
+    Image, ImageTk = _I, _T
+    log("Pillow installed and loaded.")
 
 
 def image_size(path: Path) -> Optional[tuple]:
@@ -745,7 +777,7 @@ def group_pass(c: TapirClient, job: Path, log, pen: int = OUTLINE_PEN_DEFAULT) -
     what is in frame, pass 2 measures those exactly, the final pass paints type families with
     primary / secondary / tertiary shades for each type's biggest in-frame groups."""
     if Image is None:
-        raise RuntimeError("The clown pass needs Pillow (pip install pillow) to read the picture.")
+        raise RuntimeError("The colour pass needs Pillow: press “Install Pillow (1 click)” on the Connect step.")
     job.mkdir(parents=True, exist_ok=True)
     log("Listing the elements shown in 3D…")
     items = clown_inventory(c, log)
@@ -1058,7 +1090,7 @@ RAIL_W = 176
 class App(tk.Tk):
     def __init__(self, port: int) -> None:
         super().__init__()
-        self.title("Archicad Render Helper v0.7")
+        self.title("Archicad Render Helper v0.7.1")
         self.geometry("1260x820")
         self.minsize(1100, 720)
         self.configure(bg=C["bg"])
@@ -1156,6 +1188,14 @@ class App(tk.Tk):
 
     def _page_start(self, p: tk.Frame) -> None:
         cfg = load_settings()
+        if Image is None:
+            self.pil_bar = Card(p)
+            self.pil_bar.pack(fill="x", pady=(0, 16))
+            pb = tk.Frame(self.pil_bar.body, bg=C["card"])
+            pb.pack(fill="x")
+            label(pb, "Pillow is missing — the colour-coded picture and image previews need it.", 10, "bold",
+                  color=C["orange"]).pack(side="left")
+            Pill(pb, "Install Pillow (1 click)", self.offer_pillow, small=True).pack(side="right")
         row = tk.Frame(p, bg=C["bg"])
         row.pack(fill="x")
         row.columnconfigure(0, weight=1, uniform="s")
@@ -1410,6 +1450,8 @@ class App(tk.Tk):
                 return
             self.run_bg(lambda: self.capture(kind), "Material pass")
         elif kind == "id" and self.mode.get() == "group":
+            if not self.offer_pillow():
+                return
             self.run_bg(self._clown_on_window, "Element group pass (about 30 s)")
         else:
             self.run_bg(lambda: self.capture(kind), f"Capturing the {kind} picture")
@@ -1741,10 +1783,26 @@ class App(tk.Tk):
                 c.tapir("Set3DProjectionSettings", {"perspective": cam["perspective"]})
                 self.log("Camera put back where it was.")
 
+    def offer_pillow(self) -> bool:
+        """Main thread. Returns True when Pillow is already there."""
+        if Image is not None:
+            return True
+        if messagebox.askyesno("Pillow needed", "The colour-coded picture needs Pillow, a free image library "
+                               "(about 3 MB from pypi.org).\n\nInstall it now? It takes under a minute."):
+            def done():
+                install_pillow(self.log)
+                if getattr(self, "pil_bar", None):
+                    self.after(0, self.pil_bar.pack_forget)
+                self.after(0, lambda: messagebox.showinfo("Pillow", "Pillow is installed. Press Capture both again."))
+            self.run_bg(done, "Installing Pillow")
+        return False
+
     def capture_both(self) -> None:
         """Captures the open saved 3D view as it is, then applies “AI Clown Pass” to that same window, runs the
         colour pass and restores the window's own override combination and camera. No helper views."""
         mode = self.mode.get()
+        if mode == "group" and not self.offer_pillow():
+            return
         view = (self.view_var.get() or "").split("/")[-1] or "your view"
         c = self.client
 
