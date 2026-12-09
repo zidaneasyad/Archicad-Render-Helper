@@ -29,7 +29,7 @@ own browser with your own Google account, so anyone on the team can run it witho
 | **Archicad** | Archicad 30, with your project open. Older versions are untested; automatic capture uses a command that may need Archicad 30. |
 | **Tapir add-on** | Free. Download from [github.com/ENZYME-APD/tapir-archicad-automation](https://github.com/ENZYME-APD/tapir-archicad-automation) and install it in Archicad. |
 | **Python 3.9+** | Already included with Tapir's script runner. If you run it yourself, get it from [python.org](https://www.python.org/downloads/). |
-| **Pillow** *(needed for the colour pass)* | If it's missing, the app shows **Install Pillow (1 click)** on the Connect step and installs it for you (about 3 MB from pypi.org). Or run `pip install --user pillow` yourself. |
+| **Pillow** *(needed for the colour pass)* | If it's missing, the app shows **Install Pillow (1 click)** on the Connect step and installs it for you (about 7 MB from pypi.org) into its own folder, `~/.archicad_render_helper`, so it works with Tapir's built-in Python too. |
 | **Google Flow** | A Google account and [Flow](https://labs.google/fx/tools/flow) open in your browser. The free plan works. |
 
 Windows only for now. Mac support is planned.

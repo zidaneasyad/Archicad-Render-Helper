@@ -1,5 +1,5 @@
 """
-Archicad Render Helper (Tapir AI Render Studio) v0.7.1
+Archicad Render Helper (Tapir AI Render Studio) v0.7.2
 ====================================================
 Turns a saved Archicad 3D view into a ready-to-send AI render job: a shaded picture, a colour-coded
 picture, a legend of what each colour is, and a written prompt for Google Flow (or any image-edit model).
@@ -359,6 +359,10 @@ MODELS = [  # editable in the UI: type exactly what Flow's model menu shows
     "Nano Banana — faster, cheaper (good for drafts)",
 ]
 IMG_EXT = (".png", ".jpg", ".jpeg", ".webp")
+# Private library folder: script launchers (Tapir uses a uv-managed Python) refuse normal pip installs.
+LIBS = Path.home() / ".archicad_render_helper" / f"py{sys.version_info[0]}{sys.version_info[1]}"
+if LIBS.is_dir() and str(LIBS) not in sys.path:
+    sys.path.insert(0, str(LIBS))
 try:  # optional: Pillow shows JPG/WebP thumbnails and reads sizes; the app works without it (PNG only)
     from PIL import Image, ImageTk  # type: ignore
 except Exception:
@@ -376,19 +380,22 @@ def install_pillow(log) -> None:
     def pip(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run([str(py), "-m", *args], capture_output=True, text=True, creationflags=flags,
                               timeout=600)
-    log("Installing Pillow (one-time download, about 3 MB)…")
-    r = pip("pip", "install", "--user", "--upgrade", "pillow")
+    log("Installing Pillow (one-time download, about 7 MB)…")
+    LIBS.mkdir(parents=True, exist_ok=True)
+    args = ("pip", "install", "--upgrade", "--target", str(LIBS), "--break-system-packages",
+            "--no-warn-script-location", "pillow")
+    r = pip(*args)
     if r.returncode and "No module named pip" in (r.stderr + r.stdout):
         log("pip is missing: installing it first…")
-        pip("ensurepip", "--user")
-        r = pip("pip", "install", "--user", "--upgrade", "pillow")
+        pip("ensurepip")
+        r = pip(*args)
     if r.returncode:
         tail = (r.stderr or r.stdout).strip().splitlines()[-3:]
         raise RuntimeError("Pillow could not be installed:\n" + "\n".join(tail) +
-                           f"\n\nTry in a terminal:\n\"{py}\" -m pip install --user pillow")
+                           f"\n\nTry in a terminal:\n\"{py}\" -m pip install --target \"{LIBS}\" pillow")
     import importlib
-    import site
-    site.addsitedir(site.getusersitepackages())
+    if str(LIBS) not in sys.path:
+        sys.path.insert(0, str(LIBS))
     importlib.invalidate_caches()
     from PIL import Image as _I, ImageTk as _T  # type: ignore
     Image, ImageTk = _I, _T
@@ -1090,7 +1097,7 @@ RAIL_W = 176
 class App(tk.Tk):
     def __init__(self, port: int) -> None:
         super().__init__()
-        self.title("Archicad Render Helper v0.7.1")
+        self.title("Archicad Render Helper v0.7.2")
         self.geometry("1260x820")
         self.minsize(1100, 720)
         self.configure(bg=C["bg"])
@@ -1788,7 +1795,7 @@ class App(tk.Tk):
         if Image is not None:
             return True
         if messagebox.askyesno("Pillow needed", "The colour-coded picture needs Pillow, a free image library "
-                               "(about 3 MB from pypi.org).\n\nInstall it now? It takes under a minute."):
+                               "(about 7 MB from pypi.org).\n\nInstall it now? It takes under a minute."):
             def done():
                 install_pillow(self.log)
                 if getattr(self, "pil_bar", None):
@@ -1872,7 +1879,8 @@ class App(tk.Tk):
             except Exception as exc:  # show every failure, never swallow
                 ok = False
                 self.log(f"ERROR: {exc}")
-                self.after(0, lambda: messagebox.showerror("AI Render Studio", str(exc)))
+                msg = str(exc)  # exc is cleared when the except block ends
+                self.after(0, lambda: messagebox.showerror("AI Render Studio", msg))
             finally:
                 self.after(0, lambda: self.busy.stop(ok))
         threading.Thread(target=wrap, daemon=True).start()
