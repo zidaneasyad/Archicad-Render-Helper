@@ -1,5 +1,5 @@
 """
-Archicad Render Helper (Tapir AI Render Studio) v0.7.2
+Archicad Render Helper (Tapir AI Render Studio) v0.8
 ====================================================
 Turns a saved Archicad 3D view into a ready-to-send AI render job: a shaded picture, a colour-coded
 picture, a legend of what each colour is, and a written prompt for Google Flow (or any image-edit model).
@@ -18,6 +18,7 @@ import base64
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,7 @@ import threading
 import time
 import tkinter as tk
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -400,6 +402,422 @@ def install_pillow(log) -> None:
     from PIL import Image as _I, ImageTk as _T  # type: ignore
     Image, ImageTk = _I, _T
     log("Pillow installed and loaded.")
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Google Flow automation: the app drives its own Chrome window (own profile, signed in once) through Chrome's
+# remote-control protocol (CDP). Standard library only: a tiny websocket client is included below.
+# No API keys and no AI calls from this script: it clicks Flow's page like a person would.
+# ---------------------------------------------------------------------------------------------------------------
+APP_DIR = Path.home() / ".archicad_render_helper"
+FLOW_PROFILE = APP_DIR / "chrome-profile"
+FLOW_PORT = 9334  # 9333 is used by the Antigravity flow-mcp driver
+FLOW_HOME = "https://flow.google.com"
+FLOW_PAGE_RE = r"flow\.google\.com|labs\.google/fx"
+FLOW_LOGIN_RE = r"accounts\.google\.com|flow\.google\.com/about|/about(\?|$)"
+FLOW_ASPECTS = {"16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1.0, "3:4": 3 / 4, "9:16": 9 / 16}
+
+
+def find_chrome() -> Optional[str]:
+    env = os.environ
+    for base in (env.get("PROGRAMFILES", r"C:\Program Files"), env.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+                 env.get("LOCALAPPDATA", "")):
+        for rel in (r"Google\Chrome\Application\chrome.exe", r"Microsoft\Edge\Application\msedge.exe"):
+            p = Path(base) / rel
+            if base and p.exists():
+                return str(p)
+    for name in ("chrome", "google-chrome", "chromium", "msedge"):
+        p = shutil.which(name)
+        if p:
+            return p
+    return None
+
+
+def cdp_version(port: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    port = port or FLOW_PORT
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def launch_flow_chrome(headless: bool, url: str = FLOW_HOME) -> None:
+    """Starts the app's own Chrome (own profile) with remote control on FLOW_PORT, unless it already runs."""
+    v = cdp_version()
+    if v:
+        if headless or "Headless" not in v.get("User-Agent", ""):
+            return
+        try:  # a hidden instance runs but a visible window is wanted (to sign in): close it first
+            c = CDP(v["webSocketDebuggerUrl"])
+            c.send("Browser.close")
+        except Exception:
+            pass
+        t0 = time.time()
+        while cdp_version() and time.time() - t0 < 10:
+            time.sleep(0.5)
+    chrome = find_chrome()
+    if not chrome:
+        raise RuntimeError("Google Chrome (or Microsoft Edge) was not found. Install Chrome, then try again.")
+    FLOW_PROFILE.mkdir(parents=True, exist_ok=True)
+    args = [chrome, f"--remote-debugging-port={FLOW_PORT}", f"--user-data-dir={FLOW_PROFILE}",
+            "--no-first-run", "--no-default-browser-check"]
+    if headless:
+        args += ["--headless=new", "--window-size=1440,1000"]
+    args.append(url)
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen(args, creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    t0 = time.time()
+    while time.time() - t0 < 25:
+        if cdp_version():
+            return
+        time.sleep(0.5)
+    raise RuntimeError("Chrome started but did not answer. Close every Chrome window that uses the Render Helper "
+                       "profile and try again.")
+
+
+class CDP:
+    """Minimal websocket + Chrome DevTools Protocol client."""
+
+    def __init__(self, ws_url: str, timeout: float = 60):
+        import socket
+        u = urllib.parse.urlparse(ws_url)
+        self.sock = socket.create_connection((u.hostname, u.port or 80), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = (f"GET {u.path} HTTP/1.1\r\nHost: {u.hostname}:{u.port}\r\nUpgrade: websocket\r\n"
+               f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+        self.sock.sendall(req.encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("Chrome closed the connection.")
+            head += chunk
+        head, self.buf = head.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise RuntimeError("Chrome refused the remote-control connection.")
+        self.next_id = 0
+        self.events: List[Dict[str, Any]] = []
+
+    def _exact(self, n: int) -> bytes:
+        while len(self.buf) < n:
+            chunk = self.sock.recv(max(65536, n - len(self.buf)))
+            if not chunk:
+                raise RuntimeError("Chrome closed the connection.")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def _send_frame(self, payload: bytes, opcode: int = 1) -> None:
+        n = len(payload)
+        head = bytes([0x80 | opcode])
+        if n < 126:
+            head += bytes([0x80 | n])
+        elif n < 65536:
+            head += bytes([0x80 | 126]) + n.to_bytes(2, "big")
+        else:
+            head += bytes([0x80 | 127]) + n.to_bytes(8, "big")
+        mask = os.urandom(4)
+        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def _recv_msg(self) -> Dict[str, Any]:
+        data = b""
+        while True:
+            b0, b1 = self._exact(2)
+            op, n = b0 & 0x0F, b1 & 0x7F
+            if n == 126:
+                n = int.from_bytes(self._exact(2), "big")
+            elif n == 127:
+                n = int.from_bytes(self._exact(8), "big")
+            mask = self._exact(4) if b1 & 0x80 else None
+            payload = self._exact(n)
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if op == 8:
+                raise RuntimeError("Chrome closed the connection.")
+            if op == 9:
+                self._send_frame(payload, 10)
+                continue
+            if op == 10:
+                continue
+            data += payload
+            if b0 & 0x80:
+                return json.loads(data.decode("utf-8"))
+
+    def send(self, method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 60) -> Dict[str, Any]:
+        self.next_id += 1
+        mid = self.next_id
+        self.sock.settimeout(timeout)
+        self._send_frame(json.dumps({"id": mid, "method": method, "params": params or {}}).encode("utf-8"))
+        while True:
+            msg = self._recv_msg()
+            if msg.get("id") == mid:
+                if "error" in msg:
+                    raise RuntimeError(f"{method}: {msg['error'].get('message')}")
+                return msg.get("result", {})
+            if "method" in msg:
+                self.events.append(msg)
+
+    def wait_event(self, method: str, timeout: float = 15) -> Dict[str, Any]:
+        t0 = time.time()
+        while True:
+            for i, ev in enumerate(self.events):
+                if ev.get("method") == method:
+                    return self.events.pop(i).get("params", {})
+            left = timeout - (time.time() - t0)
+            if left <= 0:
+                raise TimeoutError(method)
+            self.sock.settimeout(left)
+            try:
+                msg = self._recv_msg()
+            except OSError:
+                raise TimeoutError(method)
+            if "method" in msg:
+                self.events.append(msg)
+
+    def js(self, expr: str, timeout: float = 60) -> Any:
+        r = self.send("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": True,
+                                           "userGesture": True}, timeout=timeout)
+        if r.get("exceptionDetails"):
+            d = r["exceptionDetails"]
+            raise RuntimeError("Flow page script error: " + str(d.get("exception", {}).get("description") or d.get("text")))
+        return r.get("result", {}).get("value")
+
+    def key(self, name: str, code: int) -> None:
+        for t in ("keyDown", "keyUp"):
+            self.send("Input.dispatchKeyEvent", {"type": t, "key": name, "code": name, "windowsVirtualKeyCode": code})
+
+    def close(self) -> None:
+        try:
+            self._send_frame(b"", 8)
+            self.sock.close()
+        except Exception:
+            pass
+
+
+# Helpers injected into the Flow page. Buttons are found by their accessible name (aria-label + text), in English
+# or Indonesian, as Flow shows them.
+_FLOW_JS = r"""
+const __vis = el => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+const __all = () => [...document.querySelectorAll('button,[role=button],[role=menuitem],[role=menuitemradio],[role=option],[role=radio],[role=tab]')].filter(__vis);
+const __name = el => ((el.getAttribute('aria-label') || '') + ' ' + (el.innerText || '')).replace(/\s+/g, ' ').trim();
+const __find = (src, textOnly) => { const re = new RegExp(src, 'i');
+  return __all().find(b => re.test(textOnly ? (b.innerText || '').trim() : __name(b))); };
+const __media = () => [...document.querySelectorAll('img')].map(i => ({url: i.currentSrc || i.src || '',
+  w: i.naturalWidth || 0, h: i.naturalHeight || 0})).filter(i => i.w > 200 &&
+  /flow\.google\.com\/asb\/|storage\.googleapis\.com|lh3\.googleusercontent\.com|^blob:/i.test(i.url));
+"""
+
+
+class FlowDriver:
+    """One render in Google Flow through the app's own Chrome. Every step logs what it does."""
+
+    def __init__(self, log):
+        self.log = log
+        v = cdp_version()
+        if not v:
+            raise RuntimeError("Flow's Chrome is not running.")
+        self.c = CDP(self._page_ws(), timeout=60)
+        self.c.send("Page.enable")
+        self.c.send("Runtime.enable")
+        self.ready()
+
+    def ready(self, timeout: float = 30) -> None:
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            try:
+                if self.c.js("document.readyState") == "complete" and self.c.js("location.href") != "about:blank":
+                    return
+            except RuntimeError:
+                pass
+            time.sleep(0.5)
+
+    def _page_ws(self) -> str:
+        t0 = time.time()
+        while time.time() - t0 < 10:  # a just-started Chrome lists its first tab after a moment
+            with urllib.request.urlopen(f"http://127.0.0.1:{FLOW_PORT}/json/list", timeout=5) as r:
+                pages = [p for p in json.loads(r.read().decode("utf-8")) if p.get("type") == "page"]
+            for p in pages:
+                if re.search(FLOW_PAGE_RE, p.get("url", ""), re.I):
+                    return p["webSocketDebuggerUrl"]
+            time.sleep(0.5)
+        req = urllib.request.Request(f"http://127.0.0.1:{FLOW_PORT}/json/new?{FLOW_HOME}", method="PUT")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read().decode("utf-8"))["webSocketDebuggerUrl"]
+
+    def run(self, body: str, timeout: float = 60) -> Any:
+        return self.c.js("(async () => {" + _FLOW_JS + body + "})()", timeout=timeout)
+
+    def click(self, pattern: str, text_only: bool = False) -> bool:
+        return bool(self.run(f"const b = __find({json.dumps(pattern)}, {str(text_only).lower()}); "
+                             "if (!b) return false; b.scrollIntoView({block:'center'}); b.click(); return true;"))
+
+    def visible(self, pattern: str, text_only: bool = False) -> bool:
+        return bool(self.run(f"return !!__find({json.dumps(pattern)}, {str(text_only).lower()});"))
+
+    def url(self) -> str:
+        return self.c.js("location.href") or ""
+
+    def wait(self, cond, timeout: float, what: str, step: float = 0.5):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            v = cond()
+            if v:
+                return v
+            time.sleep(step)
+        raise RuntimeError(f"Flow did not show {what} in time. Flow's page may have changed; "
+                           "use “Save & open Flow” for this job.")
+
+    def signed_in(self) -> bool:
+        u = self.url()
+        return bool(re.search(FLOW_PAGE_RE, u, re.I)) and not re.search(FLOW_LOGIN_RE, u, re.I)
+
+    def open_project(self, project_url: str) -> str:
+        if not self.signed_in() and not re.search(r"/project/", self.url()):
+            self.c.send("Page.navigate", {"url": project_url or FLOW_HOME})
+            time.sleep(2)
+            self.ready()
+        if re.search(FLOW_LOGIN_RE, self.url(), re.I):
+            raise RuntimeError("Flow is not signed in. Press “Connect Flow” on the Connect step and sign in once.")
+        if project_url and project_url not in self.url():
+            self.log("Opening your render project in Flow…")
+            self.c.send("Page.navigate", {"url": project_url})
+            time.sleep(2)
+            self.ready()
+        if not re.search(r"/project/", self.url()):
+            self.log("Making a new Flow project for renders…")
+            self.wait(lambda: self.click("New project|Project baru|Proyek baru"), 20, "the New project button")
+            self.wait(lambda: re.search(r"/project/", self.url()), 20, "a new project")
+        self.wait(lambda: self.run("return !!document.querySelector('[role=textbox][contenteditable=true]');"),
+                  25, "the prompt box")
+        return self.url().split("?")[0]
+
+    def settings(self, count: int, aspect: Optional[str], model: Optional[str]) -> None:
+        radios = "return [...document.querySelectorAll('button[role=radio]')].filter(__vis).length;"
+        try:
+            if not self.run(radios):
+                self.click("Pemicu setelan|Settings")
+                self.wait(lambda: self.run(radios), 5, "the settings panel")
+            self.click(r"^image$|^gambar$|^image\b", text_only=True)
+            if aspect:
+                self.click("^" + re.escape(aspect) + "$", text_only=True) or self.log(f"  (aspect {aspect} not offered)")
+            if not self.click(f"^x{int(count)}$", text_only=True):
+                self.log(f"  (could not set {count} outputs; Flow keeps its own setting)")
+            if model:
+                if self.click("Pilih rangkaian model|model"):
+                    time.sleep(0.5)
+                    if not self.click(re.escape(model)):
+                        self.log(f"  (model “{model}” not in Flow's list; Flow keeps its own model)")
+                        self.c.key("Escape", 27)
+            time.sleep(0.3)
+            if self.run(radios):
+                self.c.key("Escape", 27)
+                time.sleep(0.3)
+        except RuntimeError as exc:
+            self.log(f"  (settings skipped: {exc})")
+            self.c.key("Escape", 27)
+
+    def upload(self, files: List[Path]) -> None:
+        self.c.send("Page.setInterceptFileChooserDialog", {"enabled": True})
+        try:
+            for f in files:
+                self.log(f"Uploading {f.name} to Flow…")
+                up = "Upload media|Unggah media"
+                if not self.visible(up):
+                    self.click("Tambahkan bahan|Add ingredient|Add media|Tambahkan media")
+                    self.wait(lambda: self.visible(up), 6, "the Upload media button")
+                self.c.events.clear()
+                self.click(up)
+                ev = self.c.wait_event("Page.fileChooserOpened", 10)
+                self.c.send("DOM.setFileInputFiles", {"files": [str(f)], "backendNodeId": ev["backendNodeId"]})
+                time.sleep(1.0)
+                t0 = time.time()
+                while time.time() - t0 < 60 and self.visible("Mengupload|Uploading"):
+                    time.sleep(0.5)
+                add = "Tambahkan ke perintah|Add to prompt"
+                t0 = time.time()
+                while time.time() - t0 < 10:
+                    st = self.run(f"const b = __find({json.dumps(add)}); return b ? (b.disabled ? 'off' : 'on') : 'none';")
+                    if st == "on":
+                        self.click(add)
+                        time.sleep(0.6)
+                        break
+                    if st == "none":
+                        break
+                    time.sleep(0.25)
+            if self.visible("Upload media|Unggah media"):
+                self.c.key("Escape", 27)
+                time.sleep(0.3)
+        finally:
+            self.c.send("Page.setInterceptFileChooserDialog", {"enabled": False})
+
+    def media_urls(self) -> List[str]:
+        return [m["url"] for m in (self.run("return __media();") or [])]
+
+    def stable_media(self) -> set:
+        """Waits until the picture grid stops changing (the upload's own tile appears late)."""
+        last, same, t0 = None, 0, time.time()
+        while time.time() - t0 < 20:
+            cur = set(self.media_urls())
+            same = same + 1 if cur == last else 0
+            if same >= 3:
+                return cur
+            last = cur
+            time.sleep(1.0)
+        return last or set()
+
+    def generate(self, prompt: str, count: int, timeout: float, progress) -> List[str]:
+        before = self.stable_media()
+        self.run("const t = document.querySelector('[role=textbox][contenteditable=true]'); t.focus(); "
+                 "document.execCommand('selectAll', false, null); document.execCommand('delete', false, null); "
+                 "return true;")
+        self.c.send("Input.insertText", {"text": prompt})
+        time.sleep(0.4)
+        if not self.click("Mulai pembuatan|^Generate|Buat$|Create$|arrow_forward"):
+            raise RuntimeError("Flow's Generate button was not found. Flow's page may have changed; "
+                               "use “Save & open Flow” for this job.")
+        t0 = time.time()
+        new: List[str] = []
+        while time.time() - t0 < timeout:
+            time.sleep(3)
+            new = [u for u in self.media_urls() if u not in before]
+            progress(int(time.time() - t0), len(new))
+            if len(new) >= count:
+                time.sleep(2)  # let the last tile finish loading
+                new = [u for u in self.media_urls() if u not in before]
+                break
+        if not new:
+            raise RuntimeError(f"Flow made no picture within {int(timeout)} s. Check Flow's Chrome (credits, "
+                               "sign-in) or use “Save & open Flow”.")
+        return new[:count]
+
+    def download(self, url: str, dest_stem: Path) -> Path:
+        cands = []
+        if re.search(r"=s\d+(-[a-z]+)?$", url, re.I):
+            cands.append(re.sub(r"=s\d+(-[a-z]+)?$", "=s0", url, flags=re.I))
+        cands.append(url)
+        for u in cands:
+            res = self.run(f"""const r = await fetch({json.dumps(u)}, {{credentials: 'include'}});
+                if (!r.ok) return null;
+                const buf = new Uint8Array(await r.arrayBuffer()); let s = '';
+                for (let i = 0; i < buf.length; i += 32768) s += String.fromCharCode(...buf.subarray(i, i + 32768));
+                return {{mime: r.headers.get('content-type') || '', b64: btoa(s)}};""", timeout=120)
+            if res and res.get("b64"):
+                ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(
+                    res["mime"].split(";")[0].strip().lower(), ".png")
+                out = dest_stem.with_suffix(ext)
+                out.write_bytes(base64.b64decode(res["b64"]))
+                return out
+        raise RuntimeError("A Flow picture could not be downloaded.")
+
+    def close(self) -> None:
+        self.c.close()
+
+
+def closest_aspect(w: int, h: int) -> str:
+    r = w / max(1, h)
+    return min(FLOW_ASPECTS, key=lambda k: abs(FLOW_ASPECTS[k] - r))
 
 
 def image_size(path: Path) -> Optional[tuple]:
@@ -1097,7 +1515,7 @@ RAIL_W = 176
 class App(tk.Tk):
     def __init__(self, port: int) -> None:
         super().__init__()
-        self.title("Archicad Render Helper v0.7.2")
+        self.title("Archicad Render Helper v0.8")
         self.geometry("1260x820")
         self.minsize(1100, 720)
         self.configure(bg=C["bg"])
@@ -1211,8 +1629,9 @@ class App(tk.Tk):
         flow.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
         b = flow.body
         label(b, "1 · Connect Google Flow", 13, "bold").pack(anchor="w")
-        label(b, "Flow makes the final picture. It has no public API yet, so the app opens Flow in your browser; "
-                 "you sign in once with your Google account and keep that tab open.", 9, color=C["muted"],
+        label(b, "Flow makes the final picture. Press Connect Flow once: a Chrome window opens, you sign in to "
+                 "Flow with your Google account, then the app renders in the background and shows the results here.",
+              9, color=C["muted"],
               wraplength=370).pack(anchor="w", pady=(2, 12))
         st = tk.Frame(b, bg=C["card"])
         st.pack(fill="x", pady=(0, 12))
@@ -1222,7 +1641,7 @@ class App(tk.Tk):
         self.flow_lbl.pack(side="left")
         r = tk.Frame(b, bg=C["card"])
         r.pack(fill="x")
-        Pill(r, "Open Flow & sign in", lambda: webbrowser.open(FLOW_URL)).pack(side="left")
+        Pill(r, "Connect Flow (one time)", self.connect_flow).pack(side="left")
         Pill(r, "Check connection", lambda: self.run_bg(self.check_flow, "Checking Google Flow"),
              kind="secondary").pack(side="left", padx=8)
         self.flow_ok = tk.BooleanVar(value=bool(cfg.get("flow_signed_in")))
@@ -1733,6 +2152,8 @@ class App(tk.Tk):
             return "Write prompt", lambda: (self.do_compile(), self.show_step("prompt"))
         if key == "prompt":
             n = self.count_var.get()
+            if load_settings().get("flow_auto"):
+                return f"Render in Flow ({n} image{'s' if n > 1 else ''})", self.render_in_flow
             return f"Save & open Flow ({n} image{'s' if n > 1 else ''})", self.send_to_flow
         return "Save best", self.save_best
 
@@ -1741,6 +2162,84 @@ class App(tk.Tk):
         i = keys.index(getattr(self, "current", "start"))
         if i:
             self.show_step(keys[i - 1])
+
+    def connect_flow(self) -> None:
+        """One time: opens the app's own Chrome on Flow, waits until the user is signed in."""
+        def work():
+            self.log("Opening Flow in its own Chrome window: sign in to Google there (one time only)…")
+            launch_flow_chrome(headless=False)
+            t0, ok, d = time.time(), 0, None
+            while time.time() - t0 < 600:
+                try:
+                    d = d or FlowDriver(self.log)
+                    ready = d.signed_in() and (re.search(r"/project/", d.url()) or
+                                               d.visible("New project|Project baru|Proyek baru"))
+                    ok = ok + 1 if ready else 0
+                except Exception:
+                    d, ok = None, 0
+                if ok >= 2:
+                    break
+                self.log("Waiting for you to sign in to Flow in the Chrome window…")
+                time.sleep(2.5)
+            else:
+                raise RuntimeError("Flow was not signed in within 10 minutes. Press Connect Flow again.")
+            d.close()
+            save_settings({**load_settings(), "flow_auto": True, "flow_signed_in": True})
+            self.log("Flow connected. Renders now run in the background; you can close that Chrome window.")
+            self.after(0, self._flow_connected_ui)
+        self.run_bg(work, "Connecting Google Flow")
+
+    def _flow_connected_ui(self) -> None:
+        self.flow_ok.set(True)
+        self._paint_flow()
+        self.set_pill(self.flow_pill, True, "connected")
+        if getattr(self, "current", "") == "prompt":
+            self.primary.set_text(*self.primary_action("prompt"))
+
+    def render_in_flow(self) -> None:
+        """Sends base.png (+ id.png if ticked) and the prompt to Flow in the background, waits for the renders,
+        saves them in the job's out folder and opens Results."""
+        if not self.prompt_txt.get("1.0", "end").strip():
+            self.do_compile()
+        self.save_package()
+        job = self.job_dir
+        if not job or not (job / "base.png").exists():
+            messagebox.showerror("AI Render Studio", "Capture the shaded picture first (step 3).")
+            return
+        prompt = self.prompt_txt.get("1.0", "end").strip()
+        n = self.count_var.get()
+        refs = [job / "base.png"] + ([job / "id.png"] if self.send_id.get() and (job / "id.png").exists() else [])
+        size = self.captures.get("base") or {}
+        aspect = closest_aspect(size.get("width") or 16, size.get("height") or 9)
+        model = self.model_var.get().split(" —")[0].strip()
+        project = load_settings().get("flow_project_url", "")
+
+        def work():
+            if not cdp_version():
+                self.log("Starting Flow in the background…")
+                launch_flow_chrome(headless=True)
+            d = FlowDriver(self.log)
+            saved: List[Path] = []
+            try:
+                proj = d.open_project(project)
+                save_settings({**load_settings(), "flow_project_url": proj})
+                self.log(f"Setting Flow: image, {aspect}, {n} output{'s' if n > 1 else ''}, {model}…")
+                d.settings(n, aspect, model)
+                d.upload(refs)
+                self.log("Sending the prompt and starting the render…")
+                urls = d.generate(prompt, n, 300,
+                                  lambda sec, k: self.log(f"Rendering in Flow… {sec} s  ·  {k} of {n} ready"))
+                out = job / "out"
+                out.mkdir(exist_ok=True)
+                stamp = dt.datetime.now().strftime("%H%M%S")
+                for i, u in enumerate(urls, 1):
+                    self.log(f"Downloading render {i} of {len(urls)} at full size…")
+                    saved.append(d.download(u, out / f"flow_{stamp}_{i}"))
+            finally:
+                d.close()
+            self.log(f"Done: {len(saved)} render{'s' if len(saved) != 1 else ''} saved in the job's out folder.")
+            self.after(0, lambda: self.show_step("results"))
+        self.run_bg(work, f"Rendering in Flow ({n} image{'s' if n > 1 else ''})")
 
     def send_to_flow(self) -> None:
         self.do_compile() if not self.prompt_txt.get("1.0", "end").strip() else None

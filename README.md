@@ -13,7 +13,7 @@ folder so you can always see what you sent and what came back.
 It does **not** change your building. It adds no views: it captures your own saved view, colours that window for a few
 seconds and puts it back. The only thing it adds is one display setting you can delete any time.
 
-> **Version 0.7 — public beta.** Runs straight from the Tapir Palette by adding this GitHub repo.
+> **Version 0.8 — public beta.** Runs straight from the Tapir Palette by adding this GitHub repo.
 > Tested on Windows 11 with Archicad 30 and the Graphisoft sample project. Please report anything that
 > breaks (see [Feedback](#feedback)).
 
@@ -30,7 +30,8 @@ own browser with your own Google account, so anyone on the team can run it witho
 | **Tapir add-on** | Free. Download from [github.com/ENZYME-APD/tapir-archicad-automation](https://github.com/ENZYME-APD/tapir-archicad-automation) and install it in Archicad. |
 | **Python 3.9+** | Already included with Tapir's script runner. If you run it yourself, get it from [python.org](https://www.python.org/downloads/). |
 | **Pillow** *(needed for the colour pass)* | If it's missing, the app shows **Install Pillow (1 click)** on the Connect step and installs it for you (about 7 MB from pypi.org) into its own folder, `~/.archicad_render_helper`, so it works with Tapir's built-in Python too. |
-| **Google Flow** | A Google account and [Flow](https://labs.google/fx/tools/flow) open in your browser. The free plan works. |
+| **Google Flow** | A Google account with [Flow](https://flow.google.com). The free plan works. |
+| **Google Chrome** | For automatic renders (or Microsoft Edge). The app opens its own Chrome window once for you to sign in to Flow. |
 
 Windows only for now. Mac support is planned.
 
@@ -87,8 +88,9 @@ The two dots at the top right show whether **Archicad** and **Flow** are ready.
 
 - Archicad turns green by itself. If it stays red, check that Archicad is open and Tapir is installed,
   then click the Archicad dot to try again.
-- For Flow: click **Open Flow & sign in**, sign in with Google, then tick **I'm signed in to Flow**.
-  Tip: make a new Flow project just for renders.
+- For Flow: click **Connect Flow (one time)**. A Chrome window opens on Flow with the app's own profile.
+  Sign in with Google there; the app notices by itself. You can then close that window. From now on renders
+  run in the background, and the app keeps them in one Flow project of their own.
 
 ### 2 · View
 
@@ -137,9 +139,12 @@ Then press **Write prompt**.
 - **Model** and **Images** — which Flow model and how many images. "Draft on the cheap model first"
   saves your premium credits.
 
-Press **Save & open Flow**. The app saves the job, copies the prompt to your clipboard and opens Flow.
-In Flow: upload **`base.png`** from the job folder, paste the prompt, and generate. Download the results
-at the largest size Flow offers.
+Press **Render in Flow**. In the background the app uploads `base.png`, types the prompt, sets the number
+of images and the aspect ratio, starts the render, shows its progress, downloads the results at full size
+into the job's `out` folder and opens **Results**.
+
+Not connected, or Flow changed its page? Use **Save & open Flow**: the app saves the job, copies the prompt
+and opens Flow, and you upload `base.png` and paste the prompt yourself.
 
 ### 6 · Results
 
@@ -195,7 +200,7 @@ Archicad is closed in between.
 ## Known limits
 
 - **Windows only** for now.
-- **Flow is manual**: Flow has no public API, so you upload and paste yourself. The app does everything else.
+- **Flow automation is beta**: Flow has no public API, so the app clicks Flow's page in its own Chrome window. If Google changes that page, a step stops with a clear message; use **Save & open Flow** until it is fixed. Renders use your own Flow credits.
 - Tapir can't open a saved view, so you open it yourself (one click) before **Capture both**.
 - The colour picture keeps your view's sky and ground (no API switches the 3D style); the building colours are unaffected.
 - Colours apply to whole elements, not single faces.
