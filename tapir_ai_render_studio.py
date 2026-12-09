@@ -1,5 +1,5 @@
 """
-Archicad Render Helper (Tapir AI Render Studio) v0.6
+Archicad Render Helper (Tapir AI Render Studio) v0.6.1
 ====================================================
 Turns a saved Archicad 3D view into a ready-to-send AI render job: a shaded picture, a colour-coded
 picture, a legend of what each colour is, and a written prompt for Google Flow (or any image-edit model).
@@ -36,6 +36,7 @@ JOBS_ROOT = Path.home() / "Documents" / "AI Render Jobs"
 
 RULE_GROUP = "AI Render"
 ID_COMBINATION = "AI-ID Pass"
+BASE_COMBINATION = "AI Base Pass"  # copy of the source view's overrides; lets the app see the AI-Base view is open
 STYLE_ID = "AI-ID"
 STYLE_BASE = "AI-Base"
 SKY_RGB = "#A0E0FF"
@@ -247,8 +248,24 @@ def ensure_companion_views(c: TapirClient, view: Dict[str, Any], log, mode: str 
     else:
         log("Opening lines stay visible. " + MVO_HOWTO)
     all_views = {v["name"]: v for v in list_3d_views(c)}
+    # AI-Base gets its own combination with the same rules as the source view, so it looks the same
+    # but can be recognised in the 3D window (no API tells which saved view is open).
+    combos = c.tapir("GetGraphicOverrideCombinations", {})["graphicOverrideCombinations"]
+    src_go = src.get("graphicOverrideCombination") or "No Overrides"
+    if src_go == BASE_COMBINATION:
+        src_go = "No Overrides"
+    rule_ids = next((x["graphicOverrideRuleIds"] for x in combos if x["name"] == src_go), [])
+    base_combo = next((x for x in combos if x["name"] == BASE_COMBINATION), None)
+    if base_combo:
+        check_results(c.tapir("ModifyGraphicOverrideCombinations", {"graphicOverrideCombinations": [
+            {"graphicOverrideCombinationId": base_combo["graphicOverrideCombinationId"],
+             "graphicOverrideRuleIds": rule_ids}]}), "ModifyGraphicOverrideCombinations")
+    else:
+        check_results(c.tapir("CreateGraphicOverrideCombinations", {"graphicOverrideCombinations": [
+            {"name": BASE_COMBINATION, "graphicOverrideRuleIds": rule_ids}]}), "CreateGraphicOverrideCombinations")
+    log(f"Combination '{BASE_COMBINATION}' = rules of '{src_go}' ({len(rule_ids)}).")
     out = {}
-    for suffix, style, go in (("AI-Base", STYLE_BASE, src.get("graphicOverrideCombination") or "No Overrides"),
+    for suffix, style, go in (("AI-Base", STYLE_BASE, BASE_COMBINATION),
                               (("AI-Mat", STYLE_MAT, src.get("graphicOverrideCombination") or "No Overrides")
                                if mode == "material" else
                                ("AI-ID", STYLE_ID, CLOWN_COMBINATION if mode == "group" else ID_COMBINATION))):
@@ -1041,7 +1058,7 @@ RAIL_W = 176
 class App(tk.Tk):
     def __init__(self, port: int) -> None:
         super().__init__()
-        self.title("Archicad Render Helper v0.6")
+        self.title("Archicad Render Helper v0.6.1")
         self.geometry("1260x820")
         self.minsize(1100, 720)
         self.configure(bg=C["bg"])
@@ -1707,9 +1724,16 @@ class App(tk.Tk):
         self.crumb.config(text="  ·  ".join(p for p in parts if p))
 
     def capture_both(self) -> None:
-        """Captures the shaded picture now, then waits until the AI-ID view is open (its Graphic Override
-        combination is “AI Clown Pass”) and captures the colour-coded one. No view switching API exists."""
+        """Waits until the “- AI-Base” view is open (combination “AI Base Pass”), captures it, then waits for
+        “- AI-ID” (combination “AI Clown Pass”) and captures that. No API opens a view, so the user clicks
+        them in the Navigator; pressing the button again while waiting cancels."""
+        if getattr(self, "_cap_wait", None) is not None and not self._cap_wait.is_set():
+            self._cap_wait.set()
+            self.log("Capture cancelled.")
+            return
         mode = self.mode.get()
+        view = (self.view_var.get() or "").split("/")[-1] or "your view"
+        stop = self._cap_wait = threading.Event()
 
         def active_go() -> str:
             try:
@@ -1717,27 +1741,41 @@ class App(tk.Tk):
             except Exception:
                 return ""
 
-        def run():
-            self.captures.pop("base", None)
-            self.captures.pop("id", None)
-            deadline = time.time() + 300
-            if mode != "raw":
-                while active_go() == CLOWN_COMBINATION:
-                    if time.time() > deadline:
-                        raise RuntimeError("Open the “- AI-Base” view in the Navigator, then try again.")
-                    self.log("Waiting: open  “… - AI-Base”  in the Navigator (the colour view is open now).")
-                    time.sleep(1.5)
-            self.capture("base")
-            if mode == "raw":
-                return
-            self.log("Shaded picture done. Now open  “… - AI-ID”  in the Navigator; it is captured automatically.")
-            while active_go() != CLOWN_COMBINATION:
-                if time.time() > deadline:
-                    raise RuntimeError("The “- AI-ID” view was not opened within 5 minutes.")
+        def wait_for(combo: str, what: str) -> None:
+            t0 = time.time()
+            while active_go() != combo:
+                left = 300 - int(time.time() - t0)
+                if stop.is_set():
+                    raise RuntimeError("Capture cancelled.")
+                if left <= 0:
+                    raise RuntimeError(f"“{what}” was not opened within 5 minutes. Open it, then press Capture both.")
+                self.log(f"Waiting for you: open  “{what}”  in the Navigator  ({left // 60}:{left % 60:02d} left · "
+                         "press Capture both again to cancel)")
                 time.sleep(1.5)
-            time.sleep(1.0)  # let the 3D window finish redrawing
-            self.log("AI-ID view detected. Running the element group pass…")
-            self.capture("id")
+
+        def run():
+            try:
+                self.captures.pop("base", None)
+                self.captures.pop("id", None)
+                if mode != "raw":
+                    combos = self.client.tapir("GetGraphicOverrideCombinations", {})["graphicOverrideCombinations"]
+                    if any(x["name"] == BASE_COMBINATION for x in combos):
+                        wait_for(BASE_COMBINATION, f"{view} - AI-Base")
+                    else:
+                        self.log("Tip: press Prepare views again so the app can check the right view is open.")
+                        while active_go() == CLOWN_COMBINATION and not stop.is_set():
+                            self.log(f"Waiting for you: open  “{view} - AI-Base”  in the Navigator.")
+                            time.sleep(1.5)
+                    time.sleep(1.0)  # let the 3D window finish redrawing
+                self.capture("base")
+                if mode == "raw":
+                    return
+                wait_for(CLOWN_COMBINATION, f"{view} - AI-ID")
+                time.sleep(1.0)
+                self.log("AI-ID view detected. Running the element group pass…")
+                self.capture("id")
+            finally:
+                stop.set()
         self.run_bg(run, "Capturing both pictures")
 
     def _all_cards(self, w):
