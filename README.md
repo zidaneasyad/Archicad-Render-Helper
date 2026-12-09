@@ -13,8 +13,12 @@ folder so you can always see what you sent and what came back.
 It does **not** change your building. It only adds a few helper views and display settings, which you can
 delete any time.
 
-> **Version 0.5 — first public beta.** Tested on Windows 11 with Archicad 30 and the Graphisoft sample
-> project. Please report anything that breaks (see [Feedback](#feedback)).
+> **Version 0.6 — public beta.** Runs straight from the Tapir Palette by adding this GitHub repo.
+> Tested on Windows 11 with Archicad 30 and the Graphisoft sample project. Please report anything that
+> breaks (see [Feedback](#feedback)).
+
+**No AI calls, no API keys.** The app only talks to Archicad on your own PC. Google Flow is used in your
+own browser with your own Google account, so anyone on the team can run it without any set-up on a server.
 
 ---
 
@@ -31,6 +35,19 @@ delete any time.
 Windows only for now. Mac support is planned.
 
 ## Install
+
+### Easiest: run it from the Tapir Palette (no download)
+
+1. In Archicad, open the **Tapir Palette** and choose **Add a GitHub repository**.
+2. Paste this address and press **OK**:
+
+   ```
+   https://github.com/zidaneasyad/Archicad-Render-Helper
+   ```
+3. `tapir_ai_render_studio` appears in the palette's script list. Click it to start the app.
+4. Optional, once: install Pillow for picture previews (see [What you need](#what-you-need)).
+
+### Or download the file
 
 1. Download `tapir_ai_render_studio.py` from this page (green **Code** button → **Download ZIP**, or the
    [latest release](../../releases)).

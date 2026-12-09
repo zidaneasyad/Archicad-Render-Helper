@@ -1,11 +1,13 @@
 """
-Archicad Render Helper (Tapir AI Render Studio) v0.5
+Archicad Render Helper (Tapir AI Render Studio) v0.6
 ====================================================
 Turns a saved Archicad 3D view into a ready-to-send AI render job: a shaded picture, a colour-coded
 picture, a legend of what each colour is, and a written prompt for Google Flow (or any image-edit model).
 
-Standard library only (tkinter). Talks to Archicad through the Tapir add-on (127.0.0.1:19723..19743).
-Run it from Tapir's script menu, or:  python tapir_ai_render_studio.py [--port 19723]
+Runs from the Tapir Palette (add this GitHub repo as a script source) or:
+    python tapir_ai_render_studio.py [--port 19723]
+Finds Archicad + Tapir on 127.0.0.1:19723..19743 by itself. No AI calls, no API keys: Flow is used
+in your own browser. Standard library (tkinter); Pillow is optional (JPG previews, material sheet).
 
 Six steps: Connect -> View -> Capture -> Legend -> Render -> Results.  See README.md.
 """
@@ -533,6 +535,8 @@ def material_phrase(name: str) -> str:
 
 
 def write_material_sheet(png: Path, legend: List[Dict[str, Any]], out: Path, title: str = "Material ID pass") -> None:
+    if Image is None:  # Pillow not installed: skip the sheet, the job still works
+        return
     from PIL import ImageDraw, ImageFont  # type: ignore
     im = Image.open(png).convert("RGB")
     w, h = im.size
@@ -1037,7 +1041,7 @@ RAIL_W = 176
 class App(tk.Tk):
     def __init__(self, port: int) -> None:
         super().__init__()
-        self.title("Archicad Render Helper v0.5")
+        self.title("Archicad Render Helper v0.6")
         self.geometry("1260x820")
         self.minsize(1100, 720)
         self.configure(bg=C["bg"])
@@ -2058,7 +2062,8 @@ class App(tk.Tk):
 def main() -> None:
     ap = argparse.ArgumentParser(description="Tapir AI Render Studio")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT, help="Archicad port (19723..19743)")
-    App(ap.parse_args().port).mainloop()
+    args, _unknown = ap.parse_known_args()  # launchers (Tapir Palette) may add their own arguments
+    App(args.port).mainloop()
 
 
 if __name__ == "__main__":

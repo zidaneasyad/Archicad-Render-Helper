@@ -1,0 +1,1 @@
+pillow  # optional: JPG/WebP previews, material sheet
