@@ -1,5 +1,5 @@
 """
-Archicad Render Helper (Tapir AI Render Studio) v0.6.1
+Archicad Render Helper (Tapir AI Render Studio) v0.7
 ====================================================
 Turns a saved Archicad 3D view into a ready-to-send AI render job: a shaded picture, a colour-coded
 picture, a legend of what each colour is, and a written prompt for Google Flow (or any image-edit model).
@@ -741,7 +741,7 @@ def read_final_colours(png: Path, legend_map: Dict[str, Dict[str, Any]]) -> Dict
 
 
 def group_pass(c: TapirClient, job: Path, log, pen: int = OUTLINE_PEN_DEFAULT) -> Dict[str, Any]:
-    """Clown pass of the open 3D window ('- AI-ID' view). Pass 1 gives every group its own hue to find
+    """Clown pass of the open 3D window (combination “AI Clown Pass” applied to it). Pass 1 gives every group its own hue to find
     what is in frame, pass 2 measures those exactly, the final pass paints type families with
     primary / secondary / tertiary shades for each type's biggest in-frame groups."""
     if Image is None:
@@ -1058,7 +1058,7 @@ RAIL_W = 176
 class App(tk.Tk):
     def __init__(self, port: int) -> None:
         super().__init__()
-        self.title("Archicad Render Helper v0.6.1")
+        self.title("Archicad Render Helper v0.7")
         self.geometry("1260x820")
         self.minsize(1100, 720)
         self.configure(bg=C["bg"])
@@ -1199,8 +1199,8 @@ class App(tk.Tk):
         b = how.body
         label(b, "How it works — first time", 13, "bold").pack(anchor="w", pady=(0, 10))
         for num, title, text in (
-                ("1", "Setup", "Pick a saved 3D view. “Prepare” adds two helper views with the same camera."),
-                ("2", "Capture", "Open each helper view in the Navigator and press Capture: a shaded picture and a colour-coded one."),
+                ("1", "Setup", "Pick a saved 3D view. “Prepare” adds one override combination, no views."),
+                ("2", "Capture", "Open that view in Archicad and press Capture both: a shaded picture and a colour-coded one."),
                 ("3", "Legend", "The app reads your materials and writes one sentence per colour. Fix any wording."),
                 ("4", "Prompt", "Set the mood, keep the camera locked, Build, Save job, Copy, then paste into Flow with base.png."),
                 ("✓", "Result", "Save Flow's picture into the job's out folder. Same job folder = full record of what you sent.")):
@@ -1303,7 +1303,7 @@ class App(tk.Tk):
             label(r, v, 10, color=C["muted"]).pack(side="left")
         label(b, "Shared by all colour modes", 10, "bold", color=C["blue"]).pack(anchor="w", pady=(10, 4))
         for k, v in (("3D styles", f"“{STYLE_BASE}” with sun shadows · “{STYLE_ID}” with coloured sky and ground"),
-                     ("Two helper views", "“<view> - AI-Base” and “<view> - AI-ID”, same camera as your view")):
+                     ("Views", "none added: your own saved view is captured, then put back as it was")):
             r = tk.Frame(b, bg=C["card"])
             r.pack(fill="x", pady=3)
             label(r, k, 10, "bold", width=18).pack(side="left")
@@ -1348,14 +1348,14 @@ class App(tk.Tk):
             self.base_title.config(text="3D picture" if raw else "Shaded picture")
             self.base_sub.config(text=("Open any 3D view or saved view as you want it rendered, then press Capture. "
                                        "Nothing in the project is changed." if raw else
-                                       "Open  “… - AI-Base”  in the Navigator, then press Capture both."))
+                                       "Open your saved view in Archicad, then press Capture both."))
         if hasattr(self, "cap_title"):
             mat = key == "material"
             self.cap_title.config(text="Material picture" if mat else "Colour-coded picture")
             self.cap_sub.config(text=("Open  “… - AI-Mat”, then press Capture. Every material is coloured, "
                                       "captured, then put back exactly." if mat else
-                                      "After the shaded picture, open  “… - AI-ID”  in the Navigator: the app sees it and "
-                                      "captures it by itself, finding the groups in frame (3 quick passes, ~30 s)."))
+                                      "Made right after the shaded one on the same window: the app applies its colours, "
+                                      "finds the groups in frame (3 quick passes, ~30 s), then puts your view back."))
 
     def _page_capture(self, p: tk.Frame) -> None:
         bar = tk.Frame(p, bg=C["bg"])
@@ -1369,8 +1369,8 @@ class App(tk.Tk):
         cards.pack(fill="both", expand=True)
         self.prev: Dict[str, tk.Label] = {}
         self.prev_meta: Dict[str, tk.Label] = {}
-        for i, (kind, title, sub) in enumerate((("base", "Shaded picture", "Open  “… - AI-Base”  in the Navigator, then press Capture."),
-                                                ("id", "Colour-coded picture", "Open  “… - AI-ID”  in the Navigator, then press Capture."))):
+        for i, (kind, title, sub) in enumerate((("base", "Shaded picture", "Open your saved view in Archicad, then press Capture both."),
+                                                ("id", "Colour-coded picture", "Made automatically on the same window."))):
             cd = Card(cards)
             cd.grid(row=0, column=i, sticky="new", padx=(0, 16) if i == 0 else 0)
             cards.columnconfigure(i, weight=1, uniform="cap")
@@ -1410,7 +1410,7 @@ class App(tk.Tk):
                 return
             self.run_bg(lambda: self.capture(kind), "Material pass")
         elif kind == "id" and self.mode.get() == "group":
-            self.run_bg(lambda: self.capture(kind), "Element group pass (about 30 s)")
+            self.run_bg(self._clown_on_window, "Element group pass (about 30 s)")
         else:
             self.run_bg(lambda: self.capture(kind), f"Capturing the {kind} picture")
 
@@ -1723,59 +1723,41 @@ class App(tk.Tk):
             parts.append(self.view_var.get().split("/")[-1])
         self.crumb.config(text="  ·  ".join(p for p in parts if p))
 
+    def _clown_on_window(self) -> None:
+        c = self.client
+        cam = c.tapir("Get3DProjectionSettings", {})
+        orig = c.tapir("GetActiveGraphicalOverrideCombination", {}).get("name") or "No Overrides"
+        try:
+            c.tapir("SetActiveGraphicalOverrideCombination", {"name": CLOWN_COMBINATION})
+            self.log("Colour pass on the same window (the camera stays put)…")
+            self.capture("id")
+        finally:
+            try:
+                c.tapir("SetActiveGraphicalOverrideCombination", {"name": orig})
+                self.log(f"Window back to “{orig}”.")
+            except Exception as exc:
+                self.log(f"ERROR: could not put back “{orig}”: {exc}. Reopen your view in the Navigator.")
+            if c.tapir("Get3DProjectionSettings", {}) != cam and cam.get("isPersp"):
+                c.tapir("Set3DProjectionSettings", {"perspective": cam["perspective"]})
+                self.log("Camera put back where it was.")
+
     def capture_both(self) -> None:
-        """Waits until the “- AI-Base” view is open (combination “AI Base Pass”), captures it, then waits for
-        “- AI-ID” (combination “AI Clown Pass”) and captures that. No API opens a view, so the user clicks
-        them in the Navigator; pressing the button again while waiting cancels."""
-        if getattr(self, "_cap_wait", None) is not None and not self._cap_wait.is_set():
-            self._cap_wait.set()
-            self.log("Capture cancelled.")
-            return
+        """Captures the open saved 3D view as it is, then applies “AI Clown Pass” to that same window, runs the
+        colour pass and restores the window's own override combination and camera. No helper views."""
         mode = self.mode.get()
         view = (self.view_var.get() or "").split("/")[-1] or "your view"
-        stop = self._cap_wait = threading.Event()
-
-        def active_go() -> str:
-            try:
-                return self.client.tapir("GetActiveGraphicalOverrideCombination", {}).get("name", "")
-            except Exception:
-                return ""
-
-        def wait_for(combo: str, what: str) -> None:
-            t0 = time.time()
-            while active_go() != combo:
-                left = 300 - int(time.time() - t0)
-                if stop.is_set():
-                    raise RuntimeError("Capture cancelled.")
-                if left <= 0:
-                    raise RuntimeError(f"“{what}” was not opened within 5 minutes. Open it, then press Capture both.")
-                self.log(f"Waiting for you: open  “{what}”  in the Navigator  ({left // 60}:{left % 60:02d} left · "
-                         "press Capture both again to cancel)")
-                time.sleep(1.5)
+        c = self.client
 
         def run():
-            try:
-                self.captures.pop("base", None)
-                self.captures.pop("id", None)
-                if mode != "raw":
-                    combos = self.client.tapir("GetGraphicOverrideCombinations", {})["graphicOverrideCombinations"]
-                    if any(x["name"] == BASE_COMBINATION for x in combos):
-                        wait_for(BASE_COMBINATION, f"{view} - AI-Base")
-                    else:
-                        self.log("Tip: press Prepare views again so the app can check the right view is open.")
-                        while active_go() == CLOWN_COMBINATION and not stop.is_set():
-                            self.log(f"Waiting for you: open  “{view} - AI-Base”  in the Navigator.")
-                            time.sleep(1.5)
-                    time.sleep(1.0)  # let the 3D window finish redrawing
-                self.capture("base")
-                if mode == "raw":
-                    return
-                wait_for(CLOWN_COMBINATION, f"{view} - AI-ID")
-                time.sleep(1.0)
-                self.log("AI-ID view detected. Running the element group pass…")
-                self.capture("id")
-            finally:
-                stop.set()
+            self.captures.pop("base", None)
+            self.captures.pop("id", None)
+            if mode == "material":
+                raise RuntimeError("Material mode still uses its helper views: use “Capture this one only” on each card.")
+            self.log(f"Capturing the 3D window as it is now (open “{view}” first)…")
+            self.capture("base")
+            if mode == "raw":
+                return
+            self._clown_on_window()
         self.run_bg(run, "Capturing both pictures")
 
     def _all_cards(self, w):
@@ -1905,6 +1887,14 @@ class App(tk.Tk):
             ensure_go(self.client, self.log)
         if mode == "group":
             ensure_clown_combination(self.client, self.log)
+            self.mark("setup")
+            self.after(0, lambda: self.cap_hint.config(text=(
+                f"Open your saved view  “{v['name']}”  in Archicad, then press Capture both. The app takes the "
+                "shaded picture, switches that window to the colour pass, takes the coloured picture and puts "
+                "your view back. No new views are made."), fg=C["muted"]))
+            self.log("Setup done: no views added, only the “AI Clown Pass” override combination.")
+            self.after(0, lambda: self.show_step("capture"))
+            return
         ensure_3d_styles(self.client, self.log)
         ensure_companion_views(self.client, v, self.log, mode=mode)
         sfx = "AI-Mat" if mode == "material" else "AI-ID"

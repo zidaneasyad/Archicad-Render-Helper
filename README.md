@@ -10,10 +10,10 @@ The app is a small window that sits next to Archicad. It takes two pictures of y
 which material is where, writes the instruction (the "prompt") for the AI, and keeps every job in its own
 folder so you can always see what you sent and what came back.
 
-It does **not** change your building. It only adds a few helper views and display settings, which you can
-delete any time.
+It does **not** change your building. It adds no views: it captures your own saved view, colours that window for a few
+seconds and puts it back. The only thing it adds is one display setting you can delete any time.
 
-> **Version 0.6 — public beta.** Runs straight from the Tapir Palette by adding this GitHub repo.
+> **Version 0.7 — public beta.** Runs straight from the Tapir Palette by adding this GitHub repo.
 > Tested on Windows 11 with Archicad 30 and the Graphisoft sample project. Please report anything that
 > breaks (see [Feedback](#feedback)).
 
@@ -71,8 +71,8 @@ them as cracks or cables. To hide them only for the AI pictures:
    lines for **3D** and **Section/Elevation**. Do the same under **Curtain wall** and **Skylight** options.
 4. Press **OK**.
 
-The app finds this combination by its name and uses it on its helper views. Without it, everything still
-works; the lines just stay visible.
+Set your saved view to use this combination (right-click the view → View Settings → Model View Options).
+Without it, everything still works; the lines just stay visible.
 
 ---
 
@@ -102,19 +102,19 @@ The two dots at the top right show whether **Archicad** and **Flow** are ready.
    - **No colour pass** — just the normal picture. Fastest, but the AI has to guess the materials.
    - **Material** *(experimental)* — one colour per material. Most precise, but Archicad freezes for
      10–20 minutes while it works. Not for Teamwork projects.
-3. Press **Prepare views**. The app adds two helper views next to yours, with the same camera:
-   `<your view> - AI-Base` and `<your view> - AI-ID`.
+3. Press **Prepare views**. The app adds one Graphic Override combination, `AI Clown Pass`. No views are added.
 
 ### 3 · Capture
 
 ![Capture step](docs/capture.png)
 
-1. In Archicad's Navigator, open **`<your view> - AI-Base`**.
-2. Press **Capture both**. The shaded picture is taken.
-3. Now open **`<your view> - AI-ID`** in the Navigator. The app notices this by itself and takes the
-   colour-coded picture. No second click needed.
+1. In Archicad's Navigator, open **your saved view** (the one you picked).
+2. Press **Capture both**. That's all. The app:
+   - takes the shaded picture of the window as it is,
+   - switches the same window to the `AI Clown Pass` colours and takes the colour-coded picture (~30 s),
+   - puts your view's own colours and camera back.
 
-**Don't move the camera or resize the 3D window in between.** Both pictures must line up pixel for pixel.
+**Don't touch the 3D window while it works.** Both pictures must line up pixel for pixel.
 The capture size is the size of your 3D window, so make the window big for a sharp result.
 
 ### 4 · Legend
@@ -171,8 +171,10 @@ All of it can be deleted safely. Running **Prepare** again reuses what's there a
 | Item | Name |
 |---|---|
 | Graphic Override rules + combination | group `AI Clown`, combination `AI Clown Pass` |
-| 3D styles | `AI-Base` (sun shadows), `AI-ID` (flat colours, coloured sky and ground) |
-| Views | `<your view> - AI-Base`, `<your view> - AI-ID` (Material mode also `- AI-Mat`) |
+| Views | none (Material mode still adds `<your view> - AI-Base` and `- AI-Mat`, plus 3D styles `AI-Base` / `AI-Mat`) |
+
+Older versions (0.5–0.6.1) added `<your view> - AI-Base` / `- AI-ID` views, 3D styles `AI-Base` / `AI-ID` and a
+combination `AI Base Pass`. You can delete them: those copied views did not keep your camera.
 
 No element, material or surface of your building is changed in Element group mode. In Material mode,
 surfaces are recoloured for a few minutes and then restored exactly, with a backup on disk in case
@@ -183,7 +185,7 @@ Archicad is closed in between.
 | Problem | What to do |
 |---|---|
 | Archicad dot stays red | Archicad must be open with a project, and Tapir installed. Click the dot to retry. |
-| "Capture both" waits forever | Open the `- AI-ID` view in the Navigator. The app waits up to 5 minutes. |
+| The picture shows the wrong camera | The app captures what the 3D window shows. Open your saved view first. |
 | "base and ID sizes differ" | The 3D window was resized between the two pictures. Capture both again. |
 | The render changes the camera | Keep **Lock camera** on and remove camera words (wide angle, close-up…) from Photo look. The app warns you about these. |
 | The AI forgot an object (e.g. a lamp) | Make its legend line more specific, or add it under **Add**. |
@@ -194,7 +196,8 @@ Archicad is closed in between.
 
 - **Windows only** for now.
 - **Flow is manual**: Flow has no public API, so you upload and paste yourself. The app does everything else.
-- Tapir can't open a view, so you click the helper views in the Navigator yourself.
+- Tapir can't open a saved view, so you open it yourself (one click) before **Capture both**.
+- The colour picture keeps your view's sky and ground (no API switches the 3D style); the building colours are unaffected.
 - Colours apply to whole elements, not single faces.
 - Lines drawn by objects' own scripts (lamp cords, for example) keep their own pen colour.
 
